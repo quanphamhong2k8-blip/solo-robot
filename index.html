@@ -4,9 +4,7 @@
     <meta charset="UTF-8">
     <title>ROBOT DUEL — 3D Fighter</title>
     <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&family=Rajdhani:wght@400;600;700&display=swap" rel="stylesheet">
-    <!-- Firebase v8 compat (Realtime Database signaling) -->
-    <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-app.js"></script>
-    <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-database.js"></script>
+    <!-- Firebase v12 modular — loaded inside ES module below -->
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body { background: #0a0a0f; overflow: hidden; font-family: 'Rajdhani', sans-serif; }
@@ -189,6 +187,9 @@
 <script type="module">
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { initializeApp }   from 'https://www.gstatic.com/firebasejs/12.10.0/firebase-app.js';
+import { getDatabase, ref, set, push, remove, onValue, onChildAdded, onDisconnect, get }
+    from 'https://www.gstatic.com/firebasejs/12.10.0/firebase-database.js';
 
 // ══════════════════════════════════════════════════
 //  FIREBASE CONFIG + INIT
@@ -202,9 +203,9 @@ const firebaseConfig = {
     messagingSenderId: "205927464374",
     appId: "1:205927464374:web:eeb6c8843d7f02441a1517"
 };
-if (!firebase.apps.length) firebase.initializeApp(firebaseConfig);
-const db = firebase.database();
-setStatus('Firebase sẵn sàng', 'ok');
+const app = initializeApp(firebaseConfig);
+const db  = getDatabase(app);
+setStatus('Firebase v12 sẵn sàng', 'ok');
 
 // ══════════════════════════════════════════════════
 //  WebRTC SIGNALING QUA FIREBASE REALTIME DB
@@ -247,142 +248,121 @@ function genCode() {
     return s;
 }
 
-// ── HOST ──────────────────────────────────────────
 window.hostGame = async function() {
-    netMode = 'host';
+    netMode  = 'host';
     roomCode = genCode();
-    roomRef  = db.ref('rooms/' + roomCode);
+    roomRef  = ref(db, 'rooms/' + roomCode);
+    await remove(roomRef);
+    onDisconnect(roomRef).remove();
 
-    // Clean old room first
-    await roomRef.remove();
-    // Auto-cleanup after 5 min
-    roomRef.onDisconnect().remove();
-
-    rtcPeer = makeRTC();
-    // Host creates data channel
-    dataChannel = rtcPeer.createDataChannel('game', { ordered: false, maxRetransmits: 0 });
+    rtcPeer     = makeRTC();
+    dataChannel = rtcPeer.createDataChannel('game', { ordered: true });
     setupDataChannel(dataChannel);
 
-    // Collect ICE candidates → push to Firebase
-    const hostIce = [];
-    rtcPeer.onicecandidate = async e => {
-        if (e.candidate) {
-            await roomRef.child('hostIce').push(e.candidate.toJSON());
-        }
+    const clientIceBuf = [];
+    let remoteSet = false;
+
+    rtcPeer.onicecandidate = e => {
+        if (e.candidate) push(ref(db, 'rooms/' + roomCode + '/hostIce'), e.candidate.toJSON());
     };
 
-    // Create offer
     const offer = await rtcPeer.createOffer();
     await rtcPeer.setLocalDescription(offer);
-    await roomRef.child('offer').set({ sdp: offer.sdp, type: offer.type });
+    await set(ref(db, 'rooms/' + roomCode + '/offer'), { sdp: offer.sdp, type: offer.type });
 
-    // Show code
     document.getElementById('room-code-box').style.display = 'block';
-    document.getElementById('room-code-text').textContent = roomCode;
+    document.getElementById('room-code-text').textContent  = roomCode;
     setStatus('Đang chờ bạn kết nối...', 'wait');
 
-    // Listen for answer from client
-    roomRef.child('answer').on('value', async snap => {
-        if (!snap.val() || rtcPeer.remoteDescription) return;
-        const ans = snap.val();
-        await rtcPeer.setRemoteDescription(new RTCSessionDescription(ans));
-        document.getElementById('room-hint').textContent = 'Bạn đã kết nối, đang thiết lập...';
-        setStatus('Nhận answer, đang kết nối...', 'wait');
+    onChildAdded(ref(db, 'rooms/' + roomCode + '/clientIce'), async snap => {
+        const c = snap.val(); if (!c) return;
+        if (remoteSet) {
+            try { await rtcPeer.addIceCandidate(new RTCIceCandidate(c)); } catch(e){}
+        } else {
+            clientIceBuf.push(c);
+        }
     });
 
-    // Listen for client ICE candidates
-    roomRef.child('clientIce').on('child_added', async snap => {
-        const c = snap.val();
-        if (c && rtcPeer.remoteDescription) {
+    onValue(ref(db, 'rooms/' + roomCode + '/answer'), async snap => {
+        const ans = snap.val();
+        if (!ans || rtcPeer.currentRemoteDescription) return;
+        await rtcPeer.setRemoteDescription(new RTCSessionDescription(ans));
+        remoteSet = true;
+        setStatus('Nhận answer, đang thiết lập P2P...', 'wait');
+        document.getElementById('room-hint').textContent = 'Client đã phản hồi...';
+        for (const c of clientIceBuf) {
             try { await rtcPeer.addIceCandidate(new RTCIceCandidate(c)); } catch(e){}
         }
-    });
-
-    // Also buffer client ICE before remote desc is set
-    let clientIceBuf = [];
-    roomRef.child('clientIce').on('child_added', snap => clientIceBuf.push(snap.val()));
-    rtcPeer.addEventListener('signalingstatechange', async () => {
-        if (rtcPeer.signalingState === 'stable') {
-            for (const c of clientIceBuf) {
-                try { await rtcPeer.addIceCandidate(new RTCIceCandidate(c)); } catch(e){}
-            }
-            clientIceBuf = [];
-        }
+        clientIceBuf.length = 0;
     });
 
     rtcPeer.onconnectionstatechange = () => {
-        if (rtcPeer.connectionState === 'connected') {
-            setStatus('🟢 P2P kết nối thành công!', 'ok');
-            roomRef.remove(); // cleanup signaling
-        }
-        if (rtcPeer.connectionState === 'failed' || rtcPeer.connectionState === 'disconnected') {
-            setStatus('Mất kết nối!', 'err');
-        }
+        const s = rtcPeer.connectionState;
+        if (s === 'connected') { setStatus('🟢 Kết nối P2P thành công!', 'ok'); remove(roomRef); }
+        if (s === 'failed')    { setStatus('Kết nối thất bại — thử lại', 'err'); }
+        if (s === 'disconnected') setStatus('Mất kết nối!', 'err');
+    };
+    rtcPeer.oniceconnectionstatechange = () => {
+        setStatus('ICE: ' + rtcPeer.iceConnectionState, rtcPeer.iceConnectionState === 'connected' ? 'ok' : 'wait');
     };
 };
 
-// ── CLIENT ────────────────────────────────────────
 window.joinGame = async function() {
     const code = document.getElementById('join-input').value.trim().toUpperCase();
-    if (code.length !== 4) { setStatus('Nhập đúng 4 ký tự mã phòng!', 'err'); return; }
-    netMode = 'client';
+    if (code.length !== 4) { setStatus('Nhập đúng 4 ký tự!', 'err'); return; }
+    netMode  = 'client';
     roomCode = code;
-    roomRef  = db.ref('rooms/' + roomCode);
+    roomRef  = ref(db, 'rooms/' + roomCode);
     setStatus('Đang tìm phòng ' + code + '...', 'wait');
 
-    const snap = await roomRef.child('offer').once('value');
-    if (!snap.val()) { setStatus('Không tìm thấy phòng ' + code + '!', 'err'); netMode='local'; return; }
+    let offer = null;
+    for (let i = 0; i < 20; i++) {
+        const snap = await get(ref(db, 'rooms/' + roomCode + '/offer'));
+        if (snap.val()) { offer = snap.val(); break; }
+        await new Promise(r => setTimeout(r, 500));
+    }
+    if (!offer) { setStatus('Không tìm thấy phòng ' + code + '!', 'err'); netMode = 'local'; return; }
 
     rtcPeer = makeRTC();
+    rtcPeer.ondatachannel = e => { dataChannel = e.channel; setupDataChannel(dataChannel); };
 
-    // Receive data channel from host
-    rtcPeer.ondatachannel = e => {
-        dataChannel = e.channel;
-        setupDataChannel(dataChannel);
+    const hostIceBuf = [];
+    let remoteSet = false;
+
+    rtcPeer.onicecandidate = e => {
+        if (e.candidate) push(ref(db, 'rooms/' + roomCode + '/clientIce'), e.candidate.toJSON());
     };
 
-    // Client ICE → push to Firebase
-    rtcPeer.onicecandidate = async e => {
-        if (e.candidate) {
-            await roomRef.child('clientIce').push(e.candidate.toJSON());
-        }
-    };
-
-    // Set remote offer
-    const offer = snap.val();
-    await rtcPeer.setRemoteDescription(new RTCSessionDescription(offer));
-
-    // Load buffered host ICE
-    const hiceSnap = await roomRef.child('hostIce').once('value');
-    if (hiceSnap.val()) {
-        const hiceMap = hiceSnap.val();
-        for (const k of Object.keys(hiceMap)) {
-            try { await rtcPeer.addIceCandidate(new RTCIceCandidate(hiceMap[k])); } catch(e){}
-        }
-    }
-    // Listen for future host ICE
-    roomRef.child('hostIce').on('child_added', async snap2 => {
-        const c = snap2.val();
-        if (c && rtcPeer.remoteDescription) {
+    onChildAdded(ref(db, 'rooms/' + roomCode + '/hostIce'), async snap => {
+        const c = snap.val(); if (!c) return;
+        if (remoteSet) {
             try { await rtcPeer.addIceCandidate(new RTCIceCandidate(c)); } catch(e){}
+        } else {
+            hostIceBuf.push(c);
         }
     });
 
-    // Create answer
+    await rtcPeer.setRemoteDescription(new RTCSessionDescription(offer));
+    remoteSet = true;
+
+    for (const c of hostIceBuf) {
+        try { await rtcPeer.addIceCandidate(new RTCIceCandidate(c)); } catch(e){}
+    }
+    hostIceBuf.length = 0;
+
     const answer = await rtcPeer.createAnswer();
     await rtcPeer.setLocalDescription(answer);
-    await roomRef.child('answer').set({ sdp: answer.sdp, type: answer.type });
-
+    await set(ref(db, 'rooms/' + roomCode + '/answer'), { sdp: answer.sdp, type: answer.type });
     setStatus('Đã gửi answer, đang kết nối...', 'wait');
 
     rtcPeer.onconnectionstatechange = () => {
-        if (rtcPeer.connectionState === 'connected') {
-            setStatus('🟢 P2P kết nối thành công!', 'ok');
-            roomRef.remove();
-        }
-        if (rtcPeer.connectionState === 'failed' || rtcPeer.connectionState === 'disconnected') {
-            setStatus('Mất kết nối!', 'err');
-        }
+        const s = rtcPeer.connectionState;
+        if (s === 'connected') { setStatus('🟢 Kết nối P2P thành công!', 'ok'); remove(roomRef); }
+        if (s === 'failed')    { setStatus('Kết nối thất bại — thử lại', 'err'); }
+        if (s === 'disconnected') setStatus('Mất kết nối!', 'err');
+    };
+    rtcPeer.oniceconnectionstatechange = () => {
+        setStatus('ICE: ' + rtcPeer.iceConnectionState, rtcPeer.iceConnectionState === 'connected' ? 'ok' : 'wait');
     };
 };
 
