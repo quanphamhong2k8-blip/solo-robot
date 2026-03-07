@@ -188,6 +188,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { initializeApp }   from 'https://www.gstatic.com/firebasejs/12.10.0/firebase-app.js';
+import { getAnalytics }    from 'https://www.gstatic.com/firebasejs/12.10.0/firebase-analytics.js';
 import { getDatabase, ref, set, push, remove, onValue, onChildAdded, onDisconnect, get }
     from 'https://www.gstatic.com/firebasejs/12.10.0/firebase-database.js';
 
@@ -195,16 +196,18 @@ import { getDatabase, ref, set, push, remove, onValue, onChildAdded, onDisconnec
 //  FIREBASE CONFIG + INIT
 // ══════════════════════════════════════════════════
 const firebaseConfig = {
-    apiKey: "AIzaSyDmohiL5dbxaidgsMMTCWIsNIPGsKNq7rE",
-    authDomain: "solo-fnf.firebaseapp.com",
-    databaseURL: "https://solo-fnf-default-rtdb.asia-southeast1.firebasedatabase.app",
-    projectId: "solo-fnf",
-    storageBucket: "solo-fnf.firebasestorage.app",
+    apiKey:            "AIzaSyDmohiL5dbxaidgsMMTCWIsNIPGsKNq7rE",
+    authDomain:        "solo-fnf.firebaseapp.com",
+    databaseURL:       "https://solo-fnf-default-rtdb.asia-southeast1.firebasedatabase.app",
+    projectId:         "solo-fnf",
+    storageBucket:     "solo-fnf.firebasestorage.app",
     messagingSenderId: "205927464374",
-    appId: "1:205927464374:web:eeb6c8843d7f02441a1517"
+    appId:             "1:205927464374:web:eeb6c8843d7f02441a1517",
+    measurementId:     "G-53E2YN5WJ4"
 };
-const app = initializeApp(firebaseConfig);
-const db  = getDatabase(app);
+const app       = initializeApp(firebaseConfig);
+const analytics = getAnalytics(app);
+const db        = getDatabase(app);
 setStatus('Firebase v12 sẵn sàng', 'ok');
 
 // ══════════════════════════════════════════════════
